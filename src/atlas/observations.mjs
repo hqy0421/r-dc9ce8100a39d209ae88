@@ -19,10 +19,43 @@ function bestRule(range, rules) {
   return enclosing.length === 1 ? enclosing[0] : null;
 }
 
+function documentIndex(recording) {
+  const byFrame = new Map();
+  for (const document of recording.documents ?? []) {
+    byFrame.set(document.frame, document);
+  }
+  return byFrame;
+}
+
+function matchForFrame(byFrame, frameId, selector) {
+  const document = byFrame.get(frameId);
+  if (!document || !document.available) return null;
+  return document.matches.find(row => row.selector === selector) ?? null;
+}
+
+function summarizeFrames(frameRows) {
+  let matches = null;
+  let nodes = [];
+  let unsupported = false;
+  let sampled = false;
+  for (const row of frameRows) {
+    if (!row.sampled) continue;
+    sampled = true;
+    unsupported ||= row.unsupported;
+    matches = (matches ?? 0) + (row.matches ?? 0);
+    nodes = [...nodes, ...row.nodes];
+  }
+  return {
+    matches: sampled ? matches : null,
+    nodes: nodes.slice(0, 8),
+    unsupported,
+  };
+}
+
 export function alignRecording(recording, version) {
   const rules = indexRules(version);
   const byPath = groupBy(rules, rule => rule.url);
-  const bySelector = new Map(recording.matches.map(match => [match.selector, match]));
+  const byFrame = documentIndex(recording);
   const used = new Map();
   const unbound = [];
   for (const range of recording.usage) {
@@ -37,9 +70,28 @@ export function alignRecording(recording, version) {
     }
   }
   const present = new Set(recording.sheets.map(sheet => sheet.path));
+  const frameTable = recording.frames ?? [];
+  const frameDescriptions = new Map(frameTable.map(frame => [frame.id, {
+    id: frame.id,
+    parentId: frame.parentId,
+    url: frame.url,
+  }]));
   const observations = rules.map(rule => {
-    const match = bySelector.get(rule.selector);
     const frames = used.get(rule.id);
+    const frameEvidence = [...(frames ?? [])].map(frameId => {
+      const match = matchForFrame(byFrame, frameId, rule.selector);
+      const description = frameDescriptions.get(frameId);
+      return {
+        frame: frameId,
+        url: description?.url ?? byFrame.get(frameId)?.url ?? null,
+        parentId: description?.parentId ?? null,
+        sampled: Boolean(match),
+        matches: match?.count ?? null,
+        nodes: match?.nodes ?? [],
+        unsupported: match?.unsupported ?? false,
+      };
+    }).sort((a, b) => a.frame.localeCompare(b.frame));
+    const dom = summarizeFrames(frameEvidence);
     return {
       id: rule.id,
       file: rule.file,
@@ -53,12 +105,20 @@ export function alignRecording(recording, version) {
       loaded: present.has(rule.url),
       used: frames !== undefined,
       frames: [...(frames ?? [])],
-      matches: match?.count ?? null,
-      nodes: match?.nodes ?? [],
-      unsupported: match?.unsupported ?? false,
+      frameDocuments: frameEvidence,
+      matches: dom.matches,
+      nodes: dom.nodes,
+      unsupported: dom.unsupported,
     };
   });
   return {
+    frameTree: frameTable,
+    documents: (recording.documents ?? []).map(document => ({
+      frame: document.frame,
+      url: document.url,
+      available: document.available,
+      marks: document.witnesses.map(witness => witness.mark),
+    })),
     observations,
     unbound,
     evidence: recordingEvidence(version, observations),

@@ -63,9 +63,30 @@ function sheets(record) {
 
 function rules(record) {
   const observations = record.atlas.observations.filter(row => row.used || row.matches > 0);
-  return table('Observed rules', ['Source file', 'Line', 'Selector', 'CDP use', 'Terminal DOM matches'], observations.map(row => [
-    row.file, row.line, row.label, row.used ? 'Observed' : 'No use observed', row.matches,
+  return table('Observed rules', ['Source file', 'Line', 'Selector', 'CDP use', 'Used document', 'Terminal DOM matches'], observations.map(row => [
+    row.file,
+    row.line,
+    row.label,
+    row.used ? 'Observed' : 'No use observed',
+    (row.frameDocuments ?? []).map(evidence => {
+      try {
+        return new URL(evidence.url).pathname;
+      } catch {
+        return evidence.url ?? evidence.frame;
+      }
+    }).join(', ') || '—',
+    row.matches,
   ]));
+}
+
+function documentSamples(record) {
+  const documents = record.atlas.documents ?? [];
+  if (!documents.length) return '';
+  return table('Sampled documents', ['Document', 'Frame role', 'Marked elements'], documents.map(document => {
+    const frame = (record.atlas.frameTree ?? []).find(item => item.id === document.frame);
+    const role = frame?.parentId === null ? 'Main window' : 'Owned subpage';
+    return [document.url, role, document.marks.join(', ') || '—'];
+  }));
 }
 
 function usageGaps(record) {
@@ -96,6 +117,7 @@ export function recordingDossier(record) {
     context(record),
     timeline(record),
     sheets(record),
+    documentSamples(record),
     rules(record),
     usageGaps(record),
     selectedWitnesses(record),

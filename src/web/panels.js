@@ -73,9 +73,27 @@ function timelineTable(timeline) {
   ]));
 }
 
+function documentPathLabel(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+function frameDocumentsCell(row) {
+  const evidence = row.frameDocuments ?? [];
+  if (!evidence.length) return '—';
+  return evidence.map(item => {
+    const role = item.parentId === null ? 'main window' : 'subpage';
+    return documentPathLabel(item.url ?? item.frame) + ' (' + role + ')';
+  }).join(', ');
+}
+
 export function captureDetail(run) {
   const { facts, engine, timeline, requests, styleTransferBytes } = run.recording;
   const used = run.atlas.observations.filter(row => row.used);
+  const documents = run.atlas.documents ?? [];
   return section(run.scenario + ' · ' + timestamp(run.createdAt), [
     statistics([
       ['Chromium', engine.product],
@@ -85,11 +103,21 @@ export function captureDetail(run) {
       ['Compressed body bytes', run.recording.stylesheetTransport ? bytes(run.recording.stylesheetTransport.bodyBytes) : '—'],
       ['Unmapped ranges', run.atlas.summary.unboundRanges],
     ]),
+    detail('Sampled documents', false,
+      table(['Document', 'Role', 'Marked elements'], documents.map(document => {
+        const frame = (run.atlas.frameTree ?? []).find(item => item.id === document.frame);
+        return [
+          documentPathLabel(document.url),
+          frame?.parentId === null ? 'Main window' : 'Owned subpage',
+          names(document.marks),
+        ];
+      }))),
     detail('Scenario timeline', false, timelineTable(timeline)),
     detail('Stylesheet requests', true, requestTable(requests.filter(entry => entry.type === 'Stylesheet'))),
     detail('Used rules and terminal DOM matches', false,
-      table(['Rule', 'Location', 'Browser frames', 'Matches'], used.map(row => [
-        row.label, row.file + ':' + row.line, String(row.frames.length), String(row.matches ?? '—'),
+      table(['Rule', 'Location', 'Used document', 'Browser frames', 'Matches'], used.map(row => [
+        row.label, row.file + ':' + row.line, frameDocumentsCell(row),
+        String(row.frames.length), String(row.matches ?? '—'),
       ]))),
     evidenceDetail(run.atlas.evidence),
     group([
@@ -200,8 +228,9 @@ export function plans(rows, open) {
 }
 
 function planFiles(plan) {
-  return table(['File', 'Scope', 'Rules', 'CSS', 'Gzip', 'Brotli'], plan.files.map(file => [
+  return table(['File', 'Role', 'Scope', 'Rules', 'CSS', 'Gzip', 'Brotli'], plan.files.map(file => [
     link(file.name, '/bundle/' + plan.id + '/' + file.name + '?download', { download: file.name, title: file.sha256 }),
+    file.sourceKind === 'frame' ? 'Subpage' : 'Main window',
     file.target,
     String(file.rules),
     bytes(file.bytes),
@@ -261,9 +290,23 @@ export function planDetail(plan, reports, release, check, view) {
 
 function showDifference(rows) {
   if (!rows.length) return empty('Recorded witnesses agree.');
-  return table(['Witness', 'Property', 'Source', 'Combined'], rows.map(change => [
-    change.mark, change.field, String(change.original), String(change.combined),
+  return table(['Document', 'Witness', 'Property', 'Source', 'Combined'], rows.map(change => [
+    change.document ?? '—', change.mark, change.field, String(change.original), String(change.combined),
   ]));
+}
+
+function lostFrameRulesTable(rows) {
+  const lost = rows.flatMap(row => row.lostFrameRules ?? []);
+  if (!lost.length) return null;
+  return detail('Subpage legend rule loss', false, table(
+    ['Subpage document', 'Expected generated styles', 'Observed styles', 'Missing'],
+    lost.map(item => [
+      item.document,
+      names(item.expected ?? []),
+      names(item.actual ?? []),
+      names(item.missing ?? []),
+    ]),
+  ));
 }
 
 export function proofDetail(proof) {
@@ -271,16 +314,23 @@ export function proofDetail(proof) {
     statistics([
       ['Witness differences', row.changes.length],
       ['Missing files', row.requests.missing.length],
+      ['Subpages with lost legend rules', (row.lostFrameRules ?? []).length],
       ['Source CSS transfer', bytes(row.original.styleTransferBytes)],
       ['Combined CSS transfer', bytes(row.combined.styleTransferBytes)],
     ]),
     showDifference(row.changes),
+    ...(row.lostFrameRules ?? []).map(item => node('p', {
+      text: 'Legend rules missing in subpage ' + item.document
+        + (item.legacyEmbedded ? ' — the subpage still loads the original embedded stylesheet.' : ''),
+      className: 'warn',
+    })),
     ...row.requests.missing.map(path => node('p', { text: 'Missing ' + path, className: 'warn' })),
     detail('Combined stylesheet requests', false, requestTable(row.requests.actual)),
   ])));
   return section('Chromium proof · ' + timestamp(proof.createdAt), [
     label(proof.pass ? 'Tested scenes equivalent' : 'Differences found', proof.pass ? 'ok' : 'warn'),
     ...rows,
+    lostFrameRulesTable(proof.rows),
     link('Open complete proof JSON', '/api/proofs/' + proof.id, { target: '_blank' }),
   ]);
 }

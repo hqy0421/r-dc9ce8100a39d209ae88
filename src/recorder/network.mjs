@@ -33,6 +33,7 @@ export function trackRequests(connection, session, origin) {
       active.set(event.requestId, {
         path: new URL(event.request.url).pathname,
         type: event.type ?? 'Other',
+        frame: event.frameId,
         start: round((event.timestamp - first) * 1000),
         status: null,
         encoding: null,

@@ -81,11 +81,14 @@ const stageBodies = new Map([
   ['print', printDesk],
 ]);
 
-export function stageDocument({ version, scenario, links }) {
+export function stageDocument({ version, scenario, links, frameLinks = [] }) {
   const head = '<title>' + escapeHTML(scenario.title) + ' · Atlas stage</title>';
   const kind = escapeHTML(scenario.stage);
   const frame = '/stage/' + escapeHTML(version.id) + '/legend-frame';
-  const body = stageBodies.get(scenario.stage)().replace('__FRAME__', frame);
+  const frameAddress = frameLinks.length
+    ? frame + '?styles=' + frameLinks.map(encodeURIComponent).join('&styles=')
+    : frame;
+  const body = stageBodies.get(scenario.stage)().replace('__FRAME__', escapeHTML(frameAddress));
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -102,10 +105,12 @@ export function stageDocument({ version, scenario, links }) {
   ].join('');
 }
 
-export function legendDocument(version) {
+export function legendDocument(version, links = null) {
+  const sheetLinks = links
+    ?? version.sheets.filter(sheet => sheet.kind === 'frame').map(sheet => sheet.url);
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Mounted legend</title>',
-    version.sheets.filter(sheet => sheet.kind === 'frame').map(sheet => styleLink(sheet.url)).join(''),
+    sheetLinks.map(styleLink).join(''),
     '</head><body class="mounted-legend">',
     '<main class="legend-ink" data-mark="mounted-ink"><strong>Recessed panel</strong>',
     '<p>Follow the ridge toward the floor label.</p></main></body></html>',

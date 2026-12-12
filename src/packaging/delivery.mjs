@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { sceneFrameFiles } from './plan.mjs';
 
 const signatures = {
   local: 0x04034b50,
@@ -101,6 +102,7 @@ export function installManifest(plan, version) {
     deliveries: plan.deliveries.map(draft => ({
       scene: draft.scenario,
       css: draft.files.map(file => 'css/' + file),
+      frameCss: sceneFrameFiles(plan, draft.scenario).map(file => 'css/' + file),
       gzip: draft.gzip,
     })),
     files: plan.files.map(file => ({

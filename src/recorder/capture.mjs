@@ -1,7 +1,9 @@
 import { performance } from 'node:perf_hooks';
 import { browserCondition } from '../catalog/workspace.mjs';
 import { withBrowser } from './chromium.mjs';
-import { applyMedia, applyViewport, inspectWitnesses, matchSelectors, pageFacts, playSteps } from './inspect.mjs';
+import {
+  applyMedia, applyViewport, frameTree, pageFacts, playSteps, sampleFrames,
+} from './inspect.mjs';
 import { styleRequests, trackRequests, transportSummary } from './network.mjs';
 
 function approvedUrl(origin, target) {
@@ -63,6 +65,7 @@ async function prepareTarget({ send }, scenario) {
   await send('DOM.enable');
   await send('CSS.enable');
   await send('Network.enable');
+  await send('Runtime.enable');
   await send('Network.setCacheDisabled', { cacheDisabled: true });
   await applyViewport(send, scenario.viewport);
   await applyMedia(send, scenario);
@@ -91,12 +94,14 @@ async function observeTarget(target, settings, address, engine, headers, traffic
   await target.send('CSS.startRuleUsageTracking');
   await navigate(target, address);
   const timeline = await playSteps(target.send, settings.scenario);
-  const [matches, witnesses, facts, tracking] = await Promise.all([
-    matchSelectors(target.send, settings.selectors),
-    inspectWitnesses(target.send),
+  const frames = await frameTree(target.send);
+  const documents = await sampleFrames(target.send, frames, settings.selectors);
+  const [facts, tracking] = await Promise.all([
     pageFacts(target.send),
     target.send('CSS.stopRuleUsageTracking'),
   ]);
+  const topFrame = frames.find(frame => frame.parentId === null) ?? frames[0];
+  const topDocument = documents.find(document => document.frame === topFrame?.id) ?? documents[0];
   const requests = traffic.entries();
   const stylesheetTransport = transportSummary(styleRequests(requests));
   return {
@@ -105,8 +110,10 @@ async function observeTarget(target, settings, address, engine, headers, traffic
     measurementMs: Math.round(performance.now() - start),
     timeline,
     facts,
-    matches,
-    witnesses,
+    frames,
+    documents,
+    matches: topDocument?.matches ?? [],
+    witnesses: topDocument?.witnesses ?? [],
     requests,
     stylesheetTransport,
     styleTransferBytes: stylesheetTransport.transferBytes,

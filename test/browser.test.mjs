@@ -56,14 +56,51 @@ test('a real Chromium dashboard records usage and serves a proofed split over HT
     assert.equal(rule.used, true);
     assert.equal(rule.matches, 0);
     assert.ok(capture.recording.requests.some(row => row.path.endsWith('/annotation.css') && row.status === 200));
+
+    const galleryCapture = await api('/runs/' + gallery.run.id);
+    const frameDocs = galleryCapture.atlas.documents;
+    assert.equal(frameDocs.length, 2);
+    const subpage = frameDocs.find(document => document.url.includes('legend-frame'));
+    const mainWindow = frameDocs.find(document => !document.url.includes('legend-frame'));
+    assert.ok(subpage && mainWindow);
+    assert.deepEqual(subpage.marks, ['mounted-ink']);
+    const legendRule = galleryCapture.atlas.observations
+      .find(row => row.file === 'mounted.css' && row.selector === '.legend-ink');
+    assert.equal(legendRule.used, true);
+    assert.equal(legendRule.matches, 1);
+    assert.equal(legendRule.frameDocuments.length, 1);
+    assert.ok(legendRule.frameDocuments[0].url.includes('legend-frame'));
+    assert.deepEqual(legendRule.frameDocuments[0].nodes, ['mounted-ink']);
+    const rootRule = galleryCapture.atlas.observations
+      .find(row => row.file === 'mounted.css' && row.selector === ':root');
+    assert.ok(rootRule.frameDocuments[0].url.includes('legend-frame'));
+
     const matrix = await api('/matrix', { version: 'folio', runs: [entry.run.id, gallery.run.id] });
     assert.deepEqual(matrix.scenarios, ['entry-desk', 'gallery-guide']);
     const plan = await api('/plans', { version: 'folio', runs: [entry.run.id, gallery.run.id], budget: 4_000 });
+    const frameBundle = plan.files.find(file => file.sourceKind === 'frame');
+    assert.ok(frameBundle && frameBundle.name === 'mounted--gallery-guide.css');
+    const galleryDelivery = plan.deliveries.find(delivery => delivery.scenario === 'gallery-guide');
+    assert.ok(!galleryDelivery.files.some(name => name.startsWith('mounted--')));
+    const combinedStage = await fetch(workroom.origin + '/stage/folio/gallery-guide?plan=' + plan.id);
+    const combinedHtml = await combinedStage.text();
+    const frameSrc = /class="legend-frame"[^>]*src="([^"]+)"/.exec(combinedHtml)[1];
+    assert.match(frameSrc, new RegExp('legend-frame\\?styles=.+mounted--gallery-guide\\.css'));
+    const combinedHead = combinedHtml.slice(0, combinedHtml.indexOf('<body'));
+    assert.ok(!combinedHead.includes('mounted--gallery-guide'), 'frame bundle must not be linked in the main window head');
+    const legendDocument = await (await fetch(workroom.origin + frameSrc)).text();
+    assert.match(legendDocument, new RegExp('/bundle/' + plan.id + '/mounted--gallery-guide\\.css'));
+    assert.ok(!legendDocument.includes('/styles/folio/mounted.css'));
+
     const proof = await api('/plans/' + plan.id + '/proofs', {});
     assert.equal(proof.tested, 2);
     assert.equal(proof.pass, true);
     assert.ok(proof.rows.every(row => row.combined.requests.some(item => item.path.startsWith('/bundle/'))));
     assert.ok(proof.rows.every(row => row.combined.styleTransferBytes > 0));
+    const galleryProof = proof.rows.find(row => row.scenario === 'gallery-guide');
+    assert.deepEqual(galleryProof.lostFrameRules, []);
+    assert.ok(galleryProof.combined.requests.some(item =>
+      item.path.endsWith('mounted--gallery-guide.css') && item.frame !== undefined));
     const release = await api('/plans/' + plan.id + '/release');
     assert.equal(release.eligible, true);
     const zip = await fetch(workroom.origin + '/deliveries/' + plan.id + '.zip');

@@ -3,7 +3,7 @@ import { indexRules } from '../css/parse.mjs';
 import { contentHash, emitSheet, fileSizes, rewriteLocalReferences } from '../css/render.mjs';
 
 function allocation(rule, pinned) {
-  if (rule.sourceKind !== 'entry') return { targets: [], reason: 'linked-source' };
+  if (rule.sourceKind === 'import') return { targets: [], reason: 'linked-source' };
   if (pinned.has(rule.id)) return { targets: ['shared'], reason: 'retained-by-editor' };
   if (rule.type !== 'rule') return { targets: ['shared'], reason: 'structural' };
   if (rule.scenes.length > 1) return { targets: ['shared'], reason: 'multiple-scenes' };
@@ -30,6 +30,7 @@ function cssFile(sheet, target, css, count) {
     name,
     target,
     source: sheet.file,
+    sourceKind: sheet.kind,
     rules: count,
     sha256: contentHash(css),
     ...fileSizes(css),
@@ -39,7 +40,8 @@ function cssFile(sheet, target, css, count) {
 
 function renderFiles(version, scenes, assigned) {
   const files = [];
-  for (const sheet of version.entries) {
+  for (const sheet of version.sheets) {
+    if (sheet.kind === 'import') continue;
     for (const target of ['shared', ...scenes, 'reserve']) {
       const ids = assigned.get(sheet.file + '/' + target);
       if (!ids) continue;
@@ -55,7 +57,8 @@ function sum(files, key) {
 }
 
 function delivery(files, scenario, budget) {
-  const used = files.filter(file => file.target === 'shared' || file.target === scenario);
+  const used = files.filter(file =>
+    file.sourceKind !== 'frame' && (file.target === 'shared' || file.target === scenario));
   const gzip = sum(used, 'gzip');
   return {
     scenario,
@@ -79,6 +82,20 @@ function normalizePins(version, pins) {
   return new Set(pins);
 }
 
+function frameScenarios(runs) {
+  const result = new Set();
+  for (const run of runs) {
+    const frames = run.atlas?.frameTree ?? [];
+    const documents = run.atlas?.documents ?? [];
+    const topFrame = frames.find(frame => frame.parentId === null)?.id;
+    const hasSubpage = documents.some(document =>
+      document.available && document.frame !== topFrame
+      && frames.some(frame => frame.id === document.frame && frame.parentId !== null));
+    if (hasSubpage) result.add(run.scenario);
+  }
+  return result;
+}
+
 export function assemblePlan({ version, runs, pins, budget }) {
   const matrix = makeMatrix(version, runs);
   const pinned = normalizePins(version, pins);
@@ -94,6 +111,7 @@ export function assemblePlan({ version, runs, pins, budget }) {
   return {
     source: { version: version.id, hash: version.hash },
     scenarios: matrix.scenarios,
+    frameScenarios: [...frameScenarios(runs)].sort(),
     pins: [...pinned],
     runIds: runs.map(run => run.id),
     allocations,
@@ -122,6 +140,14 @@ export function sceneDelivery(plan, scenario) {
     throw problem;
   }
   return delivery;
+}
+
+export function sceneFrameFiles(plan, scenario) {
+  const ownedFrames = new Set(plan.frameScenarios ?? []);
+  if (!ownedFrames.has(scenario)) return [];
+  return plan.files
+    .filter(file => file.sourceKind === 'frame' && (file.target === 'shared' || file.target === scenario))
+    .map(file => file.name);
 }
 
 export function assetFor(plan, name) {

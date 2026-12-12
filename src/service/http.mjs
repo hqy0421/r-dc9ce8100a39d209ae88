@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { compressFile } from '../css/render.mjs';
 import { openCatalog } from '../catalog/workspace.mjs';
-import { assetFor, sceneDelivery } from '../packaging/plan.mjs';
+import { assetFor, sceneDelivery, sceneFrameFiles } from '../packaging/plan.mjs';
 import { downloadPlan } from '../packaging/delivery.mjs';
 import { recordingDossier } from '../packaging/dossier.mjs';
 import { openArchive } from './archive.mjs';
@@ -109,20 +109,45 @@ function apiRoutes(room) {
   ];
 }
 
+const bundlePattern = /^\/bundle\/([a-z0-9-]+)\/([a-z0-9-]+\.css)$/;
+
+async function legendFrame({ room, catalog, url, versionId }) {
+  const version = catalog.version(versionId);
+  const requested = url.searchParams.getAll('styles');
+  if (requested.length === 0) return legendDocument(version);
+  const links = [];
+  for (const path of requested) {
+    const match = bundlePattern.exec(path);
+    if (!match) throw statusError(400, 'Legend styles must reference a generated bundle');
+    const plan = await room.rawPlan(match[1]);
+    if (plan.source.version !== versionId || plan.source.hash !== version.hash) {
+      throw statusError(409, 'Preview plan belongs to a different source revision');
+    }
+    const asset = assetFor(plan, match[2]);
+    if (asset.sourceKind !== 'frame') {
+      throw statusError(400, 'Legend styles must come from a frame stylesheet: ' + asset.name);
+    }
+    links.push(path);
+  }
+  return legendDocument(version, links);
+}
+
 async function stage({ catalog, room, url, versionId, sceneId }) {
   const version = catalog.version(versionId);
-  if (sceneId === 'legend-frame') return legendDocument(version);
+  if (sceneId === 'legend-frame') return legendFrame({ room, catalog, url, versionId });
   const scenario = catalog.scenario(sceneId);
   const candidate = url.searchParams.get('plan');
   let links = version.entries.map(sheet => sheet.url);
+  let frameLinks = [];
   if (candidate) {
     const plan = await room.rawPlan(candidate);
     if (plan.source.version !== versionId || plan.source.hash !== version.hash) {
       throw statusError(409, 'Preview plan belongs to a different source revision');
     }
     links = sceneDelivery(plan, sceneId).files.map(file => '/bundle/' + plan.id + '/' + file);
+    frameLinks = sceneFrameFiles(plan, sceneId).map(file => '/bundle/' + plan.id + '/' + file);
   }
-  return stageDocument({ version, scenario, links });
+  return stageDocument({ version, scenario, links, frameLinks });
 }
 
 function attachment(response, name, data, type) {

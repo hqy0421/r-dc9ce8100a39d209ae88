@@ -85,42 +85,86 @@ export async function playSteps(send, scenario) {
   return timeline;
 }
 
-export function matchSelectors(send, selectors) {
-  return evaluate(send, queryList => queryList.map(selector => {
-    try {
-      const matched = [...document.querySelectorAll(selector)];
-      return {
-        selector,
-        count: matched.length,
-        nodes: matched.slice(0, 8).map(node => node.getAttribute('data-mark') ?? node.localName),
-      };
-    } catch {
-      return { selector, count: 0, nodes: [], unsupported: true };
-    }
-  }), selectors);
+export async function frameTree(send) {
+  const { frameTree: tree } = await send('Page.getFrameTree');
+  const frames = [];
+  const walk = (node, parentId) => {
+    frames.push({
+      id: node.frame.id,
+      parentId,
+      url: node.frame.url,
+      securityOrigin: node.frame.securityOrigin,
+    });
+    for (const child of node.childFrames ?? []) walk(child, node.frame.id);
+  };
+  walk(tree, null);
+  return frames;
 }
 
-export function inspectWitnesses(send) {
-  return evaluate(send, properties => {
-    const seen = new Set();
-    const witnesses = [];
-    for (const element of document.querySelectorAll('[data-mark]')) {
-      const mark = element.getAttribute('data-mark');
-      if (seen.has(mark)) continue;
-      seen.add(mark);
-      const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
-      const styles = Object.fromEntries(properties.map(key => [key, style[key]]));
-      const round = number => Math.round(number * 10) / 10;
-      witnesses.push({
-        mark,
-        styles,
-        box: { width: round(box.width), height: round(box.height) },
-        text: element.textContent.trim().replace(/\s+/g, ' ').slice(0, 120),
+export async function sampleFrames(send, frames, selectors) {
+  const documents = [];
+  for (const frame of frames) {
+    let isolated;
+    try {
+      isolated = await send('Page.createIsolatedWorld', {
+        frameId: frame.id,
+        grantUniveralAccess: true,
+        worldName: 'atlas-dom-sample',
+      });
+    } catch {
+      documents.push({ frame: frame.id, url: frame.url, available: false, matches: [], witnesses: [] });
+      continue;
+    }
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      contextId: isolated.executionContextId,
+      awaitPromise: true,
+      returnByValue: true,
+      expression: expression(function sample(queryList, witnessProps) {
+        const matches = queryList.map(selector => {
+          try {
+            const matched = [...document.querySelectorAll(selector)];
+            return {
+              selector,
+              count: matched.length,
+              nodes: matched.slice(0, 8).map(node => node.getAttribute('data-mark') ?? node.localName),
+            };
+          } catch {
+            return { selector, count: 0, nodes: [], unsupported: true };
+          }
+        });
+        const seen = new Set();
+        const witnesses = [];
+        for (const element of document.querySelectorAll('[data-mark]')) {
+          const mark = element.getAttribute('data-mark');
+          if (seen.has(mark)) continue;
+          seen.add(mark);
+          const style = getComputedStyle(element);
+          const box = element.getBoundingClientRect();
+          const styles = Object.fromEntries(witnessProps.map(key => [key, style[key]]));
+          const round = number => Math.round(number * 10) / 10;
+          witnesses.push({
+            mark,
+            styles,
+            box: { width: round(box.width), height: round(box.height) },
+            text: element.textContent.trim().replace(/\s+/g, ' ').slice(0, 120),
+          });
+        }
+        return { url: location.href, matches, witnesses };
+      }, selectors, witnessProperties),
+    });
+    if (exceptionDetails) {
+      documents.push({ frame: frame.id, url: frame.url, available: false, matches: [], witnesses: [] });
+    } else {
+      documents.push({
+        frame: frame.id,
+        url: result.value.url,
+        available: true,
+        matches: result.value.matches,
+        witnesses: result.value.witnesses,
       });
     }
-    return witnesses;
-  }, witnessProperties);
+  }
+  return documents;
 }
 
 export function pageFacts(send) {

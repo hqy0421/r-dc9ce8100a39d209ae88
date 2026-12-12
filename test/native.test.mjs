@@ -11,8 +11,8 @@ import { declarationNames, segments } from '../src/css/scan.mjs';
 import { alignRecording, selectorInventory } from '../src/atlas/observations.mjs';
 import { makeMatrix, narrowMatrix } from '../src/atlas/matrix.mjs';
 import { compareRevisions } from '../src/atlas/revision.mjs';
-import { assemblePlan } from '../src/packaging/plan.mjs';
-import { compareWitnesses, releaseDecision } from '../src/packaging/proof.mjs';
+import { assemblePlan, sceneFrameFiles } from '../src/packaging/plan.mjs';
+import { compareRequests, compareWitnesses, frameRuleLoss, releaseDecision } from '../src/packaging/proof.mjs';
 import { downloadPlan } from '../src/packaging/delivery.mjs';
 import { makeSerialQueue, openArchive } from '../src/service/archive.mjs';
 
@@ -24,6 +24,14 @@ async function sample() {
   const atlas = alignRecording({
     usage: [{ path: sheet.url, start: rule.start, end: rule.end, used: true, frame: 'test-frame' }],
     sheets: [{ path: sheet.url }],
+    frames: [{ id: 'test-frame', parentId: null, url: 'http://127.0.0.1/stage/folio/entry-desk' }],
+    documents: [{
+      frame: 'test-frame',
+      url: 'http://127.0.0.1/stage/folio/entry-desk',
+      available: true,
+      matches: [{ selector: rule.selector, count: 1, nodes: ['entry-card'] }],
+      witnesses: [],
+    }],
     matches: [{ selector: rule.selector, count: 1, nodes: ['entry-card'] }],
   }, version);
   const run = { version: version.id, sourceHash: version.hash, atlas, scenario: 'entry-desk', id: 'run-sample' };
@@ -115,6 +123,152 @@ test('proof compares stored style and layout witnesses and release consumes the 
   const plan = { id: 'plan-test', deliveries: [{ scenario: 'gallery', withinBudget: true }] };
   assert.equal(releaseDecision(plan, null).eligible, false);
   assert.equal(releaseDecision(plan, { id: 'proof-test', rows: [{ scenario: 'gallery', pass: true }] }).eligible, true);
+});
+
+test('frame rule usage is attributed to the subpage document, never the main window', async () => {
+  const catalog = await openCatalog();
+  const version = catalog.version('folio');
+  const mounted = version.sheet('mounted.css');
+  const legendRule = mounted.tree.rules.find(item => item.selector === '.legend-ink');
+  const rootRule = mounted.tree.rules.find(item => item.selector === ':root');
+  const topFrame = 'top-frame';
+  const subFrame = 'legend-frame-id';
+  const recording = {
+    usage: [
+      { path: mounted.url, start: legendRule.start, end: legendRule.end, used: true, frame: subFrame },
+      { path: mounted.url, start: rootRule.start, end: rootRule.end, used: true, frame: subFrame },
+    ],
+    sheets: [{ path: mounted.url, frame: subFrame }],
+    frames: [
+      { id: topFrame, parentId: null, url: 'http://127.0.0.1/stage/folio/gallery-guide' },
+      { id: subFrame, parentId: topFrame, url: 'http://127.0.0.1/stage/folio/legend-frame' },
+    ],
+    documents: [
+      {
+        frame: topFrame,
+        url: 'http://127.0.0.1/stage/folio/gallery-guide',
+        available: true,
+        matches: [
+          { selector: '.legend-ink', count: 0, nodes: [] },
+          { selector: ':root', count: 1, nodes: ['html'] },
+        ],
+        witnesses: [],
+      },
+      {
+        frame: subFrame,
+        url: 'http://127.0.0.1/stage/folio/legend-frame',
+        available: true,
+        matches: [
+          { selector: '.legend-ink', count: 1, nodes: ['mounted-ink'] },
+          { selector: ':root', count: 1, nodes: ['html'] },
+        ],
+        witnesses: [],
+      },
+    ],
+    matches: [],
+  };
+  const atlas = alignRecording(recording, version);
+  const legend = atlas.observations.find(row => row.id === legendRule.id);
+  assert.equal(legend.used, true);
+  assert.equal(legend.matches, 1);
+  assert.deepEqual(legend.frameDocuments.map(row => row.url), ['http://127.0.0.1/stage/folio/legend-frame']);
+  assert.deepEqual(legend.frameDocuments[0].nodes, ['mounted-ink']);
+  const root = atlas.observations.find(row => row.id === rootRule.id);
+  assert.deepEqual(root.frameDocuments.map(row => row.url), ['http://127.0.0.1/stage/folio/legend-frame']);
+  assert.equal(atlas.documents.length, 2);
+  assert.deepEqual(atlas.documents.find(row => row.frame === subFrame).marks, []);
+});
+
+test('frame stylesheets generate scene subpage files kept out of the main delivery', async () => {
+  const catalog = await openCatalog();
+  const version = catalog.version('folio');
+  const mounted = version.sheet('mounted.css');
+  const topFrame = 'top-frame';
+  const subFrame = 'legend-frame-id';
+  const recording = {
+    usage: mounted.tree.rules.map(rule => ({
+      path: mounted.url, start: rule.start, end: rule.end, used: true, frame: subFrame,
+    })),
+    sheets: [{ path: mounted.url, frame: subFrame }],
+    frames: [
+      { id: topFrame, parentId: null, url: 'http://127.0.0.1/stage/folio/gallery-guide' },
+      { id: subFrame, parentId: topFrame, url: 'http://127.0.0.1/stage/folio/legend-frame' },
+    ],
+    documents: [
+      { frame: topFrame, url: 'http://127.0.0.1/stage/folio/gallery-guide', available: true, matches: [], witnesses: [] },
+      {
+        frame: subFrame,
+        url: 'http://127.0.0.1/stage/folio/legend-frame',
+        available: true,
+        matches: mounted.tree.rules.filter(rule => rule.selector).map(rule => ({
+          selector: rule.selector, count: 1, nodes: ['mounted-ink'],
+        })),
+        witnesses: [],
+      },
+    ],
+    matches: [],
+  };
+  const atlas = alignRecording(recording, version);
+  const run = {
+    version: version.id, sourceHash: version.hash, atlas,
+    scenario: 'gallery-guide', id: 'run-frame',
+  };
+  const plan = assemblePlan({ version, runs: [run], pins: [], budget: 4000 });
+  const frameFiles = plan.files.filter(file => file.sourceKind === 'frame');
+  assert.equal(frameFiles.length, 1);
+  assert.equal(frameFiles[0].name, 'mounted--gallery-guide.css');
+  assert.equal(frameFiles[0].target, 'gallery-guide');
+  const delivery = plan.deliveries.find(row => row.scenario === 'gallery-guide');
+  assert.ok(!delivery.files.some(name => name.startsWith('mounted--')));
+  assert.deepEqual(sceneFrameFiles(plan, 'gallery-guide'), ['mounted--gallery-guide.css']);
+  assert.deepEqual(sceneFrameFiles(plan, 'entry-desk'), []);
+});
+
+test('proof flags a subpage that keeps the embedded stylesheet while the main window is intact', () => {
+  const plan = {
+    id: 'plan-proof',
+    deliveries: [{ scenario: 'gallery-guide', files: ['exhibits--gallery-guide.css'], withinBudget: true }],
+  };
+  const frames = [
+    { id: 'top-a', parentId: null },
+    { id: 'sub-a', parentId: 'top-a' },
+  ];
+  const original = {
+    frames,
+    usage: [{ frame: 'sub-a', used: true, path: '/styles/folio/mounted.css' }],
+    documents: [
+      { frame: 'top-a', url: 'http://x/stage/folio/gallery-guide', available: true, matches: [], witnesses: [] },
+      {
+        frame: 'sub-a', url: 'http://x/stage/folio/legend-frame', available: true,
+        matches: [{ selector: '.legend-ink', count: 1, nodes: ['mounted-ink'], unsupported: false }],
+        witnesses: [],
+      },
+    ],
+    requests: [],
+  };
+  const combined = {
+    frames: [
+      { id: 'top-b', parentId: null },
+      { id: 'sub-b', parentId: 'top-b' },
+    ],
+    documents: [
+      { frame: 'top-b', url: 'http://x/stage/folio/gallery-guide?plan=plan-proof', available: true, matches: [], witnesses: [] },
+      { frame: 'sub-b', url: 'http://x/stage/folio/legend-frame', available: true, matches: [], witnesses: [] },
+    ],
+    requests: [
+      { type: 'Stylesheet', path: '/bundle/plan-proof/exhibits--gallery-guide.css', status: 200, frame: 'top-b' },
+      { type: 'Stylesheet', path: '/styles/folio/mounted.css', status: 200, frame: 'sub-b' },
+    ],
+  };
+  const lost = frameRuleLoss(plan, original, combined, ['mounted--gallery-guide.css']);
+  assert.equal(lost.length, 1);
+  assert.equal(lost[0].document, '/stage/folio/legend-frame');
+  assert.equal(lost[0].legacyEmbedded, true);
+  assert.deepEqual(lost[0].expected, ['/bundle/plan-proof/mounted--gallery-guide.css']);
+  const requestCheck = compareRequests(
+    plan, plan.deliveries[0], combined.requests, ['mounted--gallery-guide.css'],
+  );
+  assert.deepEqual(requestCheck.missing, ['/bundle/plan-proof/mounted--gallery-guide.css']);
 });
 
 test('archive keeps independent records and serial queue survives rejected jobs', async () => {
